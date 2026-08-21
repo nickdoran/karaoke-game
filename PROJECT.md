@@ -2,6 +2,8 @@
 
 Give this entire file to Claude Code at the start of the project. It defines what we're building, how we work together, and what you (the AI) must do before writing any code.
 
+Revised after the architecture review — reflects decisions made in the design conversation (spectators, songs, ghost handling, etc.). ARCHITECTURE.md has the concrete design.
+
 ---
 
 ## What we're building
@@ -9,11 +11,16 @@ Give this entire file to Claude Code at the start of the project. It defines wha
 A Jackbox-style party game: a **1v1 karaoke tournament bracket**.
 
 - The **host** opens the game on a big screen (web app now, wrapped for Steam later).
-- **Players** join on their phones at the website by entering a 4-letter room code and a nickname. No accounts, no signup, ever.
-- The game generates a single-elimination bracket from the joined players.
-- Each round, two players face off. They sing using whatever music source the host has (their own YouTube, Spotify, etc. — **completely outside this app**).
-- The audience votes on their phones for the winner of each matchup.
-- Winner advances; bracket plays out to a champion; confetti.
+- **Players** join on their phones at the website. They enter a 4-letter room code and a nickname — or scan the QR code on the host TV. No accounts, no signup, ever.
+- At join time each player picks a role: **Sing 🎤** (competes in the bracket) or **Watch 👀** (spectator, votes only).
+- The host picks a genre in the lobby (Pop, Hip Hop, Rock, etc.).
+- The game generates a single-elimination bracket from the singers (minimum 3).
+- For each matchup, a **wheel spins** to a category (80s, 90s, chill, guilty pleasure…). Both competitors then type a song of their choice in that category and genre.
+- Both players sing (music comes from the host's own YouTube / Spotify / whatever — **completely outside this app**).
+- The audience (all non-competing players, singers AND spectators) votes on their phones. Vote counts stay hidden until the reveal.
+- Winner advances. Ties are resolved by a random coin flip. Losers get to vote in later matchups.
+- Bracket plays out to a champion.
+- **RECAP scene** at the end shows the full bracket: every matchup, every song, every vote count, every spectator's name. The party memento.
 
 **Think:** Quiplash's structure and energy, but the "content" is live singing in the room instead of typed jokes.
 
@@ -25,73 +32,79 @@ This app must NEVER touch copyrighted music in any way:
 - ❌ No displaying song lyrics
 - ❌ No YouTube/Spotify links, embeds, deep links, or search buttons
 - ❌ No album art, artist photos, or logos
-- ✅ Plain-text song titles, artist names, and genre prompts are fine (e.g., a matchup card can display "Nick — 'Mr. Brightside'" or a genre wheel can land on "80s Rock")
+- ❌ No curated song database from us (players type their own titles freely)
+- ✅ Plain-text song titles, artist names, and genre/category names are fine
 
 If a feature idea would require touching music content, flag it and refuse — don't implement it.
 
 ## Tech stack
 
 - **Next.js** (App Router) + **TypeScript** + **Tailwind CSS**
-- **Framer Motion** for animation (springs, layout animations, AnimatePresence)
-- **Supabase Realtime** for WebSocket rooms/presence (I have a Supabase account) — OR a plain Node WebSocket server if you can justify it's simpler. Propose one in the architecture doc and explain the tradeoff.
-- **canvas-confetti** for win moments
-- Sound effects via native Audio API or Howler.js (royalty-free SFX; remember mobile audio unlock on first tap)
-- Deployment target: Vercel (I have an account)
+- **Framer Motion** for animation (used sparingly in v1; heavier in the juice pass)
+- **Supabase Realtime** for WebSocket rooms/presence (chosen over plain WS — see ARCHITECTURE.md §5)
+- **canvas-confetti** for the champion moment (juice pass)
+- Sound effects via native Audio API or Howler.js (juice pass; remember mobile audio unlock on first tap)
+- Deployment target: Vercel
 
 ## Architecture principles
 
-- **Server is the source of truth.** All game state (players, bracket, votes, current scene) lives server-side. Clients render state and send intents; they never decide outcomes.
-- **Scene-based state machine.** The game is a sequence of full-screen scenes: `LOBBY → BRACKET_REVEAL → MATCHUP → VOTING → REVEAL → (repeat) → CHAMPION`. Server broadcasts `{ scene, data }`; host screen and phones each render their own version of the current scene.
-- **Deterministic animations.** Outcomes are decided by the server first, then animated as theater on the client (e.g., a genre wheel spins TO a predetermined result — never derive results from where an animation lands).
-- **Reconnection-tolerant.** Phones lock, browsers refresh. A player rejoining with the same room code + nickname should recover their seat and current scene.
-- **Two clients, one state:** `/host` route = big-screen display, `/room` = phone controller (players type the code there). Phones are controllers, the host screen is the stage.
+- **Server is the source of truth.** All game state (players, roles, bracket, votes, songs, current scene) lives server-side. Clients render state and send intents; they never decide outcomes.
+- **Scene-based state machine.** The game is a sequence of full-screen scenes (LOBBY, BRACKET_REVEAL, MATCHUP_INTRO, SONG_PICK, SINGING, VOTING, REVEAL, CHAMPION, RECAP, plus HOST_DISCONNECTED overlay and ENDED terminal). Server broadcasts `{ scene, data }`; host screen and phones each render their own view of the current scene.
+- **Deterministic animations.** Outcomes are decided by the server first, then animated as theater on the client (wheel spins TO a predetermined category, coin flip resolves TO a predetermined tie-break, etc. — never derive results from where an animation lands).
+- **Reconnection-tolerant.** Phones lock, browsers refresh, the host's tab crashes. Every client resyncs on reconnect via `GET /api/rooms/:code/state`. Host disconnect triggers a 2-minute grace before the room ends.
+- **Two clients, one state:** `/host` route = big-screen display, `/room` = phone controller. Phones are controllers, the host screen is the stage. Same human can play both roles (open `/host` on TV + join via `/room` on phone).
 
 ## URL structure
 
 - `/` — landing page, points players to `/room` and hosts to `/host`
-- `/host` — create a game, get a room code, big-screen lobby
-- `/room` — player join page: type the room code + nickname, then this same page becomes the phone controller view for the rest of the game (no path parameters — people don't understand URLs with codes in them)
+- `/host` — create a game, get a room code + QR, big-screen lobby
+- `/room` — player join page: type the room code + nickname + role, then this same page becomes the phone controller view. Accepts an optional `?code=ABCD` query param (used by the QR scan path) to prefill the code
 
 ## Visual direction
 
-Party game, not SaaS dashboard:
+**Function first — polish later.** Slices 1–5 focus on making the game work correctly. Fancy animation, confetti, screen shake, spring physics, and sound effects are all scoped to **Slice 6 (juice pass)**. Before then, use minimal transitions — simple fades or instant cuts. Don't spend time on animation until the game plays end-to-end.
 
+**Target vibe (for the juice pass, not now):**
+
+- Party game, not SaaS dashboard
 - Chunky display typography, saturated colors, thick borders
 - Cards and elements slightly rotated (1–3°), nothing sterile or minimal
 - Spring physics on everything that moves (overshoot + settle)
 - Big scene transitions: old scene exits, new scene crashes in
 - Staggered reveals for drama (competitors appear one by one, votes count up)
 - Screen shake on big moments
-- Sound stings on: player join, matchup reveal, voting open, vote reveal, champion
+- Sound stings on: player join, wheel spin, song submitted, voting open, vote reveal, champion
+- Confetti on champion; coin-flip animation for tie-breaks; wheel spin polish
+
+Until slice 6, keep it visually competent — legible, obviously a game, not embarrassing — but do not sink hours into polish.
 
 ## How we work together (non-negotiable process)
 
 ### Step 0 — Architecture before code
-Before writing ANY application code, write an **ARCHITECTURE.md** (~1 page) covering:
-
-1. Data model: Room, Player, Bracket, Matchup, Vote
-2. The scene state machine (states + what triggers each transition)
-3. Complete list of WebSocket/Realtime events, with who sends them and who receives them (host / player / server)
-4. What happens on: player disconnect mid-vote, host refresh, duplicate nickname, room code collision
-5. Your Supabase Realtime vs. plain WebSocket recommendation and why
-
-Then **STOP and wait for my approval.** I will ask questions and may push back. Do not scaffold the project until I approve the doc.
+DONE. ARCHITECTURE.md exists and has been reviewed. No code has been written yet.
 
 ### Step 1+ — Vertical slices, one at a time
 Build in these slices. Each slice must work end-to-end before starting the next. **Do not build ahead.**
 
-1. **Slice 1 — Rooms & joining:** Host creates room → gets code → players join on phones with code + nickname → host lobby shows joining players live (with a fun spring pop-in per player).
-2. **Slice 2 — Bracket:** Host starts game → server generates single-elim bracket (handle byes for non-power-of-2 counts) → animated bracket reveal on host screen → phones show "you're in / you're up in round X."
-3. **Slice 3 — Matchups & voting:** Host advances to a matchup → matchup card on big screen with both names → host opens voting → audience phones show two big vote buttons (competitors can't vote in their own match) → votes tally server-side → animated reveal → winner advances in bracket.
-4. **Slice 4 — Full game loop:** Rounds progress automatically through the bracket → champion scene with confetti → play again.
-5. **Slice 5 — Juice pass:** Sound effects, screen shake, idle animations, polish transitions, disconnect/rejoin hardening.
-6. **Slice 6 (later, optional):** Genre wheel between rounds (text-only genre prompts, server-predetermined result, wheel animation as theater).
+1. **Slice 1 — Rooms, joining, and role selection.** Host opens `/host`, gets a room code + QR. Players scan/type in on `/room`, enter nickname, pick role (Sing / Watch). Host lobby shows joining players live with their role icons (microphone / eyes). Include the basic reconnect path (`GET /api/rooms/:code/state`) so phones that lock and unlock still show the current lobby. Role can be switched in the lobby up until start. Also: host lobby has a genre picker (dropdown), and a "Start" button disabled until ≥3 singers AND genre chosen.
+
+2. **Slice 2 — Bracket generation and reveal.** Host taps Start → server validates → generates single-elim bracket (byes for non-power-of-2 counts) → BRACKET_REVEAL scene on TV shows the tree → phones show "you're in / you're up in round X" or "you're watching."
+
+3. **Slice 3 — Matchup with song system.** Host advances to MATCHUP_INTRO → wheel spins to a category → optional re-spin → SONG_PICK scene (both competitors get input field, 2-min timer) → SINGING scene (both songs displayed on TV; competitors sing outside the app) → host opens VOTING → non-competitors vote on their phones (no live counts visible) → host closes voting → REVEAL scene with counts + winner (ties → coin flip). Winner advances into the next round's slot in the bracket.
+
+4. **Slice 4 — Full game loop and RECAP.** Rounds progress through the bracket automatically after each REVEAL → CHAMPION scene → host advances to RECAP → RECAP shows the full bracket: every matchup, both players, their songs, final vote counts, winner highlighted, spectator names in a side panel. Host can Play Again (→ LOBBY, keeping players and roles) or End (→ ENDED).
+
+5. **Slice 5 — Resilience and edge cases.** Ghost detection via Realtime Presence. Host-approves-rejoin panel for players who lost their session token (nickname collision → pending rejoin request → host approve). Leave button on phones with sub-choice: Permanent (removed from bracket AND voting) or Switch to Spectator (removed from bracket, keeps voting). Host-confirmed forfeit prompt when a ghost's matchup is next ("Sarah isn't here — Forfeit or Wait?"). Auto-forfeit on SONG_PICK timeout. Host disconnect handling: 2-minute countdown overlay on all clients, host reconnect within timer resumes game, timeout terminates room with clean "Game over" state on all phones.
+
+6. **Slice 6 — Juice pass.** Sound effects, screen shake, spring physics, staggered reveals, big scene transitions, confetti on champion, coin-flip animation on ties, wheel spin polish, QR code styling, RECAP scene as a beautiful shareable moment.
+
+7. **Later, optional.** Configurable wheel categories per room. Configurable genre per round. Multi-round tournaments. Persistent room history. Steam/Electron wrap.
 
 ### At the end of every slice
-1. Give me a **plain-English walkthrough** of what you built: the flow of one user action through the system ("player taps Join → this request → server does this → host screen updates because...").
-2. Ask me to **explain it back to you**, and correct my explanation where it's wrong or vague. Don't let me off easy — vague answers get follow-up questions.
-3. Suggest **one small modification for me to make by hand** (e.g., change code length, tweak a timer, adjust an animation) and tell me only which file(s) to look in — not the solution.
-4. Suggest **one "break it" question** for me to trace through the code before we test it (e.g., "what happens if a player refreshes during voting?").
+1. Give me a **plain-English walkthrough** of what you built: the flow of one user action through the system.
+2. Ask me to **explain it back to you**, and correct my explanation where it's wrong or vague. Don't let me off easy.
+3. Suggest **one small modification for me to make by hand** and tell me only which file(s) to look in — not the solution.
+4. Suggest **one "break it" question** for me to trace through the code before we test it.
 
 ### Ongoing rules
 - Explain significant decisions as you make them, briefly (why this pattern, why this file).
@@ -99,16 +112,26 @@ Build in these slices. Each slice must work end-to-end before starting the next.
 - Small, reviewable changes over giant dumps. If a slice is getting big, pause and walk me through what exists so far.
 - If I ask "why did you do it this way?", give a real answer with the tradeoff, not a justification.
 - Never mock or fake the multiplayer layer to make a demo look done — working end-to-end means two real browser windows (host + phone) actually syncing.
+- **Function first.** Don't sink time into animation, sound, or visual polish until we hit Slice 6.
 
 ## Out of scope for v1 (do not build)
 
 - Accounts, auth, profiles, persistence between games
 - Pitch detection / microphone scoring
-- Any music integration of any kind (see legal constraints)
+- Any music integration (see legal constraints)
+- Curated song database
 - Steam/Electron wrapping (later milestone)
-- Spectator mode, tournament history, custom rule packs
+- Custom rule packs, tournament history
 - Payments
 
 ## Definition of done for v1
 
-I can host a real party where: I open `/host` on a TV, 6–8 friends join on their phones in under 30 seconds, a bracket runs to a champion with voting each round, and nothing breaks when someone's phone locks mid-game.
+I can host a real party where:
+- I open `/host` on a TV, 6–8 friends scan the QR and join on their phones in under 30 seconds.
+- Some pick Sing, some pick Watch. Roles are visible in the lobby.
+- I pick a genre, tap start; the bracket appears with byes handled cleanly.
+- Each matchup: wheel spins to a category, both singers type a song, sing, everyone votes, winner is revealed. Ties resolve by coin flip on-screen.
+- Nothing breaks when someone's phone locks mid-game or their battery dies (they either reconnect and continue, or they can rejoin with host approval).
+- Someone can tap "Leave" and choose to leave permanently or become a spectator without breaking the bracket.
+- Bracket runs to a champion. RECAP scene shows the full tournament story.
+- I can tap Play Again and run another tournament with the same crowd.
