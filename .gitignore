@@ -22,6 +22,19 @@ dist/
 .env.test.local
 .env.production.local
 
+# Secrets / credentials scratch files
+keys.txt
+keys.*.txt
+secrets.txt
+*.pem
+*.key
+
+# TypeScript incremental build cache
+*.tsbuildinfo
+
+# Claude Code local settings
+.claude/
+
 # Debug
 npm-debug.log*
 yarn-debug.log*
