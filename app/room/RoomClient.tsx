@@ -60,6 +60,7 @@ export default function RoomClient() {
   const [state, setState] = useState<RoomStatePayload | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [leaveOpen, setLeaveOpen] = useState(false);
   // Suppresses the join-form flash while we check localStorage + finish a silent rejoin.
   // Only true when a room code was in the URL — fresh visitors go straight to the join form.
   const [booting, setBooting] = useState(!!prefilledCode);
@@ -244,17 +245,34 @@ export default function RoomClient() {
     [session],
   );
 
-  const leaveRoom = useCallback(async () => {
-    if (!session) return;
-    await fetch(`/api/rooms/${session.code}/leave`, {
-      method: "POST",
-      headers: { "x-session-token": session.session_token },
-    }).catch(() => {});
-    clearSession(session.code);
-    setSession(null);
-    setState(null);
-    setCode("");
-  }, [session]);
+  // PERMANENT wipes the session and returns to the join form. SPECTATOR keeps the
+  // session (the player stays in the room to keep voting) and updates local role so
+  // the UI reflects the switch without waiting for the players broadcast.
+  const leaveRoom = useCallback(
+    async (mode: "PERMANENT" | "SPECTATOR") => {
+      if (!session) return;
+      await fetch(`/api/rooms/${session.code}/leave`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-session-token": session.session_token,
+        },
+        body: JSON.stringify({ mode }),
+      }).catch(() => {});
+
+      if (mode === "PERMANENT") {
+        clearSession(session.code);
+        setSession(null);
+        setState(null);
+        setCode("");
+      } else {
+        const next = { ...session, role: "SPECTATOR" as PlayerRole };
+        saveSession(next);
+        setSession(next);
+      }
+    },
+    [session],
+  );
 
   const returnToJoinForm = useCallback(() => {
     if (session) clearSession(session.code);
@@ -409,11 +427,22 @@ export default function RoomClient() {
         </div>
       </header>
       <button
-        onClick={leaveRoom}
+        onClick={() => setLeaveOpen(true)}
         className="self-start rounded-lg border border-red-400/40 px-3 py-1.5 text-xs text-red-300 hover:bg-red-400/10"
       >
         Leave room
       </button>
+
+      {leaveOpen && (
+        <LeaveConfirm
+          isSpectator={session.role === "SPECTATOR"}
+          onCancel={() => setLeaveOpen(false)}
+          onChoose={(mode) => {
+            setLeaveOpen(false);
+            void leaveRoom(mode);
+          }}
+        />
+      )}
 
       {state?.scene === "LOBBY" ? (
         <>
@@ -1306,6 +1335,64 @@ function RecapPhoneMatchup({
       )}
       {side("A", matchup.player_a, matchup.player_a_song, matchup.vote_counts.a)}
       {side("B", matchup.player_b, matchup.player_b_song, matchup.vote_counts.b)}
+    </div>
+  );
+}
+
+function LeaveConfirm({
+  isSpectator,
+  onCancel,
+  onChoose,
+}: {
+  isSpectator: boolean;
+  onCancel: () => void;
+  onChoose: (mode: "PERMANENT" | "SPECTATOR") => void;
+}) {
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 sm:items-center"
+      onClick={onCancel}
+    >
+      <div
+        className="w-full max-w-md rounded-2xl border-2 border-white/15 bg-neutral-950 p-5 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 className="text-xl font-black">Leave the room?</h2>
+        <p className="mt-1 text-sm text-white/60">
+          {isSpectator
+            ? "You're watching. Leaving will remove you from the room."
+            : "You can leave for good, or just switch to watching so you still get to vote."}
+        </p>
+
+        <div className="mt-5 flex flex-col gap-2">
+          {!isSpectator && (
+            <button
+              onClick={() => onChoose("SPECTATOR")}
+              className="rounded-xl border-2 border-yellow-400/60 bg-yellow-400/10 px-4 py-3 text-left font-bold text-yellow-200 hover:bg-yellow-400/20"
+            >
+              👀 Switch to watching
+              <div className="text-xs font-normal text-yellow-200/70">
+                Stay in the room, keep voting, drop out of the bracket.
+              </div>
+            </button>
+          )}
+          <button
+            onClick={() => onChoose("PERMANENT")}
+            className="rounded-xl border-2 border-red-400/60 bg-red-400/10 px-4 py-3 text-left font-bold text-red-200 hover:bg-red-400/20"
+          >
+            🚪 Leave permanently
+            <div className="text-xs font-normal text-red-200/70">
+              Fully out — no more voting, no more bracket.
+            </div>
+          </button>
+          <button
+            onClick={onCancel}
+            className="mt-1 rounded-xl border border-white/20 px-4 py-2 text-sm text-white/70 hover:bg-white/5"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

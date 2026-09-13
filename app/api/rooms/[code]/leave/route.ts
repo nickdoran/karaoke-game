@@ -1,13 +1,23 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-server";
-import { broadcastPlayers } from "@/lib/broadcast";
-import { loadPlayers } from "@/lib/room-state";
+import { broadcastPlayers, broadcastScene } from "@/lib/broadcast";
+import { loadPlayers, loadRoomState } from "@/lib/room-state";
+import { forfeitPlayerMatchups } from "@/lib/forfeit";
+
+type LeaveMode = "PERMANENT" | "SPECTATOR";
 
 // POST /api/rooms/:code/leave
 // Header: x-session-token
-// Slice 1 minimum: in LOBBY delete the row entirely so the nickname frees up for testing;
-// post-LOBBY set left=true to preserve bracket references. Slice 5 replaces this with the
-// spectator/permanent split and matchup forfeit logic.
+// Body:   { mode: "PERMANENT" | "SPECTATOR" }
+//
+// PERMANENT: player is fully gone — removed from bracket AND from voting eligibility.
+//   In LOBBY the row is deleted so the nickname frees up; post-LOBBY the row is kept
+//   for bracket referential integrity and just flagged `left = true, connected = false`.
+// SPECTATOR: player stays in the room and keeps voting rights, but is removed from any
+//   bracket matchups they were slotted into.
+//
+// In both post-LOBBY modes any active/upcoming matchup with this player as a competitor
+// is auto-forfeited (see lib/forfeit.ts).
 export async function POST(
   req: Request,
   { params }: { params: Promise<{ code: string }> },
@@ -19,6 +29,9 @@ export async function POST(
     return NextResponse.json({ error: "Missing session token" }, { status: 401 });
   }
 
+  const body = (await req.json().catch(() => ({}))) as { mode?: LeaveMode };
+  const mode: LeaveMode = body.mode === "SPECTATOR" ? "SPECTATOR" : "PERMANENT";
+
   const { data: room } = await supabaseAdmin
     .from("rooms")
     .select("scene")
@@ -28,7 +41,7 @@ export async function POST(
 
   const { data: player } = await supabaseAdmin
     .from("players")
-    .select("id")
+    .select("id, role")
     .eq("room_code", code)
     .eq("session_token", sessionToken)
     .maybeSingle();
@@ -37,17 +50,50 @@ export async function POST(
   }
 
   if (room.scene === "LOBBY") {
-    const { error } = await supabaseAdmin.from("players").delete().eq("id", player.id);
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  } else {
-    const { error } = await supabaseAdmin
-      .from("players")
-      .update({ left: true, connected: false })
-      .eq("id", player.id);
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (mode === "PERMANENT") {
+      const { error } = await supabaseAdmin.from("players").delete().eq("id", player.id);
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    } else {
+      const { error } = await supabaseAdmin
+        .from("players")
+        .update({ role: "SPECTATOR" })
+        .eq("id", player.id);
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    const players = await loadPlayers(code);
+    void broadcastPlayers(code, players);
+    return NextResponse.json({ ok: true, mode });
   }
 
+  // Post-LOBBY: preserve the row for bracket references, flip the relevant flags,
+  // then forfeit any matchups this player is a competitor in.
+  const patch: Record<string, unknown> =
+    mode === "PERMANENT"
+      ? { left: true, connected: false }
+      : { role: "SPECTATOR" };
+  const { error: uErr } = await supabaseAdmin
+    .from("players")
+    .update(patch)
+    .eq("id", player.id);
+  if (uErr) return NextResponse.json({ error: uErr.message }, { status: 500 });
+
+  // Only singers can be in matchups. Skip the forfeit sweep if we know they weren't
+  // in the bracket to begin with — cheap short-circuit.
+  if (player.role === "SINGER") {
+    try {
+      await forfeitPlayerMatchups(code, player.id);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Forfeit propagation failed";
+      return NextResponse.json({ error: message }, { status: 500 });
+    }
+  }
+
+  // Broadcast fresh players list AND fresh scene — forfeit may have advanced the
+  // room to REVEAL, cascaded winners into later rounds, or stamped the champion.
   const players = await loadPlayers(code);
   void broadcastPlayers(code, players);
-  return NextResponse.json({ ok: true });
+  const state = await loadRoomState(code);
+  if (state) void broadcastScene(code, state);
+
+  return NextResponse.json({ ok: true, mode });
 }

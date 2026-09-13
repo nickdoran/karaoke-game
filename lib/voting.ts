@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "./supabase-server";
 import { broadcastScene } from "./broadcast";
 import { loadRoomState } from "./room-state";
+import { cascadeIfResolved } from "./forfeit";
 import type { RoomStatePayload } from "./types";
 
 export type CloseVotingResult =
@@ -89,6 +90,10 @@ export async function closeVotingAndDecide(code: string): Promise<CloseVotingRes
       .update({ [nextSide]: winnerId })
       .eq("id", nextMatchup.id);
     if (pErr) return { ok: false, status: 500, error: pErr.message };
+    // If the opposite slot was vacated earlier (leaver mid-tournament) with no upstream
+    // source left to fill it, the arriving winner should walk straight through as a
+    // FORFEIT rather than sit waiting for an opponent who will never come.
+    await cascadeIfResolved(code, nextMatchup.id);
   } else {
     const { error: cErr } = await supabaseAdmin
       .from("rooms")
