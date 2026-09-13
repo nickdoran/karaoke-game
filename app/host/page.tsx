@@ -121,8 +121,43 @@ export default function HostPage() {
         // Best-effort refresh on broadcast; the next scene event will retry.
       }
     };
+    // Presence-report debounce: presence sync fires on every join/leave; batching a
+    // short window collapses bursts (e.g. two players joining at once) into one POST.
+    let presenceTimer: ReturnType<typeof setTimeout> | null = null;
+    const reportPresence = () => {
+      if (cancelled) return;
+      const state = channel.presenceState() as Record<
+        string,
+        Array<{ role?: string; player_id?: string }>
+      >;
+      const presentPlayerIds: string[] = [];
+      for (const key of Object.keys(state)) {
+        const entries = state[key] ?? [];
+        for (const meta of entries) {
+          if (meta.role === "player" && typeof meta.player_id === "string") {
+            presentPlayerIds.push(meta.player_id);
+            break; // one entry per key is enough
+          }
+        }
+      }
+      void fetch(`/api/rooms/${session.code}/presence-report`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-host-token": session.host_token,
+        },
+        body: JSON.stringify({ present_player_ids: presentPlayerIds }),
+      }).catch(() => {});
+    };
+    const schedulePresenceReport = () => {
+      if (presenceTimer) clearTimeout(presenceTimer);
+      presenceTimer = setTimeout(reportPresence, 250);
+    };
+
     const channel = supabase
-      .channel(`room:${session.code}`)
+      .channel(`room:${session.code}`, {
+        config: { presence: { key: "host" } },
+      })
       .on("broadcast", { event: "players" }, ({ payload }) => {
         setState((prev) =>
           prev ? { ...prev, players: (payload as { players: PlayerPublic[] }).players } : prev,
@@ -141,13 +176,21 @@ export default function HostPage() {
       .on("broadcast", { event: "vote_cast" }, () => {
         void refetchState();
       })
-      .subscribe();
+      .on("presence", { event: "sync" }, schedulePresenceReport)
+      .on("presence", { event: "join" }, schedulePresenceReport)
+      .on("presence", { event: "leave" }, schedulePresenceReport)
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          void channel.track({ role: "host" });
+        }
+      });
 
     return () => {
       cancelled = true;
+      if (presenceTimer) clearTimeout(presenceTimer);
       supabase.removeChannel(channel);
     };
-  }, [session]);
+  }, [session, applyServerState]);
 
   const endAndNewRoom = useCallback(async () => {
     if (!confirm("End this room for everyone and start a new one?")) return;
@@ -376,7 +419,9 @@ function LobbyView({
                 .map((p) => (
                   <li
                     key={p.id}
-                    className="flex items-center gap-2 rounded-xl border border-white/15 bg-black/30 px-3 py-2"
+                    className={`flex items-center gap-2 rounded-xl border border-white/15 bg-black/30 px-3 py-2 ${
+                      p.connected ? "" : "opacity-50"
+                    }`}
                   >
                     <span className="text-lg">{p.role === "SINGER" ? "🎤" : "👀"}</span>
                     <span className="font-semibold">{p.nickname}</span>

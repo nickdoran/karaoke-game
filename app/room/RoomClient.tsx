@@ -132,8 +132,13 @@ export default function RoomClient() {
       const res = await fetch(`/api/rooms/${session.code}/state`);
       if (res.ok) setState((await res.json()) as RoomStatePayload);
     };
+    // Presence key is player-scoped so the host can extract the player_id from either
+    // the key or the metadata. Two tabs of the same player would collide on this key
+    // and Realtime would merge them into one entry — fine, we still show connected.
     const channel = supabase
-      .channel(`room:${session.code}`)
+      .channel(`room:${session.code}`, {
+        config: { presence: { key: `player-${session.player_id}` } },
+      })
       .on("broadcast", { event: "players" }, ({ payload }) => {
         setState((prev) =>
           prev
@@ -149,7 +154,11 @@ export default function RoomClient() {
       .on("broadcast", { event: "song_submitted" }, () => {
         void refetchState();
       })
-      .subscribe();
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          void channel.track({ role: "player", player_id: session.player_id });
+        }
+      });
 
     // If the tab wakes up, resync manually — Broadcast is fire-and-forget.
     const onVisible = async () => {
@@ -490,10 +499,13 @@ export default function RoomClient() {
                 {others.map((p) => (
                   <li
                     key={p.id}
-                    className="flex items-center gap-2 rounded-lg border border-white/15 bg-black/30 px-2 py-1"
+                    className={`flex items-center gap-2 rounded-lg border border-white/15 bg-black/30 px-2 py-1 ${
+                      p.connected ? "" : "opacity-50"
+                    }`}
                   >
                     <span>{p.role === "SINGER" ? "🎤" : "👀"}</span>
                     <span className="font-semibold">{p.nickname}</span>
+                    {!p.connected && <span className="text-xs text-white/40">(away)</span>}
                   </li>
                 ))}
               </ul>
