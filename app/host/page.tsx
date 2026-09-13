@@ -6,6 +6,7 @@ import { getBrowserSupabase } from "@/lib/supabase-browser";
 import type {
   BracketSummary,
   CurrentMatchupDetail,
+  PendingRejoin,
   PlayerPublic,
   RecapPayload,
   RoomStatePayload,
@@ -159,8 +160,18 @@ export default function HostPage() {
         config: { presence: { key: "host" } },
       })
       .on("broadcast", { event: "players" }, ({ payload }) => {
+        const p = payload as {
+          players: PlayerPublic[];
+          pending_rejoins?: PendingRejoin[];
+        };
         setState((prev) =>
-          prev ? { ...prev, players: (payload as { players: PlayerPublic[] }).players } : prev,
+          prev
+            ? {
+                ...prev,
+                players: p.players,
+                pending_rejoins: p.pending_rejoins ?? prev.pending_rejoins,
+              }
+            : prev,
         );
       })
       .on("broadcast", { event: "scene" }, ({ payload }) => {
@@ -240,6 +251,14 @@ export default function HostPage() {
   return (
     <main className="mx-auto flex min-h-screen max-w-6xl flex-col gap-6 p-8">
       <HostHeader code={session.code} scene={state.scene} onEndAndNew={endAndNewRoom} />
+
+      {state.pending_rejoins.length > 0 && (
+        <RejoinRequestsPanel
+          pending={state.pending_rejoins}
+          session={session}
+          onError={setError}
+        />
+      )}
 
       {state.scene === "LOBBY" ? (
         <LobbyView
@@ -618,6 +637,62 @@ function MatchupSceneView({
         <BracketProgress bracket={state.bracket} currentId={m.id} />
       )}
     </section>
+  );
+}
+
+// Fixed panel at the top of the host TV listing phones that submitted /join-request.
+// Renders during any scene so a mid-game rejoin (phone died, replaced with a friend's
+// phone) can be approved without waiting for a scene change. Host taps Approve to
+// mint a fresh session token and unblock the requesting phone.
+function RejoinRequestsPanel({
+  pending,
+  session,
+  onError,
+}: {
+  pending: PendingRejoin[];
+  session: HostSession;
+  onError: (msg: string | null) => void;
+}) {
+  const approve = async (playerId: string) => {
+    onError(null);
+    const res = await fetch(`/api/rooms/${session.code}/approve-rejoin`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-host-token": session.host_token,
+      },
+      body: JSON.stringify({ player_id: playerId }),
+    });
+    if (!res.ok) {
+      onError((await res.json().catch(() => ({}))).error ?? "Approve failed");
+    }
+  };
+
+  return (
+    <div className="rounded-2xl border-2 border-yellow-400/60 bg-yellow-400/10 p-4">
+      <div className="mb-2 text-xs uppercase tracking-widest text-yellow-200/80">
+        Rejoin requests
+      </div>
+      <div className="flex flex-col gap-2">
+        {pending.map((r) => (
+          <div
+            key={r.player_id}
+            className="flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="text-lg">
+              <span className="font-black text-yellow-100">{r.nickname}</span>
+              <span className="text-yellow-100/70"> wants back in.</span>
+            </div>
+            <button
+              onClick={() => approve(r.player_id)}
+              className="rounded-lg bg-emerald-400 px-4 py-2 text-sm font-black text-black hover:bg-emerald-300"
+            >
+              Approve
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 

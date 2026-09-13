@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "./supabase-server";
-import type { PlayerPublic, RoomStatePayload } from "./types";
+import type { PendingRejoin, PlayerPublic, RoomStatePayload } from "./types";
 
 // Server-side helpers that publish to the `room:{CODE}` channel via Supabase Realtime Broadcast.
 // Broadcast is best-effort; DB is authoritative and clients recover via GET /state on resync.
@@ -18,8 +18,28 @@ async function send(code: string, event: string, payload: unknown) {
   }
 }
 
-export function broadcastPlayers(code: string, players: PlayerPublic[]) {
-  return send(code, "players", { players });
+// The players event carries both the roster and pending rejoin requests so the host
+// TV rejoin panel updates in lockstep with the player list.
+export function broadcastPlayers(
+  code: string,
+  players: PlayerPublic[],
+  pendingRejoins: PendingRejoin[] = [],
+) {
+  return send(code, "players", { players, pending_rejoins: pendingRejoins });
+}
+
+// Fires when the host approves a pending rejoin. Payload is intentionally token-free
+// — the requesting phone recognises its own request_id and then POSTs /rejoin-claim
+// over HTTPS to receive the actual session_token privately.
+export function broadcastRejoinApproved(
+  code: string,
+  playerId: string,
+  requestId: string,
+) {
+  return send(code, "rejoin_approved", {
+    player_id: playerId,
+    request_id: requestId,
+  });
 }
 
 export function broadcastScene(code: string, state: RoomStatePayload) {

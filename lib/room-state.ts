@@ -4,6 +4,7 @@ import type {
   BracketRound,
   BracketSummary,
   CurrentMatchupDetail,
+  PendingRejoin,
   PlayerPublic,
   PlayerRef,
   RecapMatchup,
@@ -25,11 +26,17 @@ export async function loadRoomState(code: string): Promise<RoomStatePayload | nu
 
   const { data: playersRaw, error: playersErr } = await supabaseAdmin
     .from("players")
-    .select("id, nickname, role, connected, left")
+    .select(
+      "id, nickname, role, connected, left, pending_rejoin_request_id, pending_rejoin_approved",
+    )
     .eq("room_code", code)
     .order("joined_at", { ascending: true });
   if (playersErr) throw playersErr;
-  const players = (playersRaw ?? []) as PlayerPublic[];
+  const playerRows = (playersRaw ?? []) as PlayerRowWithPending[];
+  const players: PlayerPublic[] = playerRows.map(publicOf);
+  const pendingRejoins: PendingRejoin[] = playerRows
+    .filter((p) => p.pending_rejoin_request_id && !p.pending_rejoin_approved)
+    .map((p) => ({ player_id: p.id, nickname: p.nickname }));
 
   const { data: matchupsRaw, error: mErr } = await supabaseAdmin
     .from("matchups")
@@ -66,6 +73,22 @@ export async function loadRoomState(code: string): Promise<RoomStatePayload | nu
     champion_player_id: room.champion_player_id,
     singing_active_side: (room.singing_active_side ?? null) as "A" | "B" | null,
     recap,
+    pending_rejoins: pendingRejoins,
+  };
+}
+
+type PlayerRowWithPending = PlayerPublic & {
+  pending_rejoin_request_id: string | null;
+  pending_rejoin_approved: boolean;
+};
+
+function publicOf(row: PlayerRowWithPending): PlayerPublic {
+  return {
+    id: row.id,
+    nickname: row.nickname,
+    role: row.role,
+    connected: row.connected,
+    left: row.left,
   };
 }
 
@@ -194,6 +217,32 @@ export async function loadPlayers(code: string): Promise<PlayerPublic[]> {
     .order("joined_at", { ascending: true });
   if (error) throw error;
   return (data ?? []) as PlayerPublic[];
+}
+
+// Combined players + pending rejoin requests. Used by the players broadcast so host
+// TV rejoin panel updates the moment a join-request comes in, without needing a
+// separate broadcast event.
+export type PlayerRoster = {
+  players: PlayerPublic[];
+  pending_rejoins: PendingRejoin[];
+};
+
+export async function loadPlayerRoster(code: string): Promise<PlayerRoster> {
+  const { data, error } = await supabaseAdmin
+    .from("players")
+    .select(
+      "id, nickname, role, connected, left, pending_rejoin_request_id, pending_rejoin_approved",
+    )
+    .eq("room_code", code)
+    .order("joined_at", { ascending: true });
+  if (error) throw error;
+  const rows = (data ?? []) as PlayerRowWithPending[];
+  return {
+    players: rows.map(publicOf),
+    pending_rejoins: rows
+      .filter((r) => r.pending_rejoin_request_id && !r.pending_rejoin_approved)
+      .map((r) => ({ player_id: r.id, nickname: r.nickname })),
+  };
 }
 
 type RawMatchup = {

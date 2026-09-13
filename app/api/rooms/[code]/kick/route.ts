@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-server";
 import { broadcastPlayers } from "@/lib/broadcast";
-import { loadPlayers } from "@/lib/room-state";
+import { loadPlayerRoster } from "@/lib/room-state";
 
 // POST /api/rooms/:code/kick
 // Header: x-host-token
@@ -60,7 +60,7 @@ export async function POST(
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  const players = await loadPlayers(code);
-  void broadcastPlayers(code, players);
+  const roster = await loadPlayerRoster(code);
+  void broadcastPlayers(code, roster.players, roster.pending_rejoins);
   return NextResponse.json({ ok: true });
 }

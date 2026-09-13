@@ -61,6 +61,17 @@ export default function RoomClient() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [leaveOpen, setLeaveOpen] = useState(false);
+  // Set when the join form got a "nickname taken" / "game already started" response
+  // and the user hit "Ask host to let me back in". While set, we're subscribed to the
+  // room channel waiting for a rejoin_approved broadcast matching this request_id.
+  const [rejoinRequest, setRejoinRequest] = useState<{
+    code: string;
+    nickname: string;
+    request_id: string;
+  } | null>(null);
+  // True while the user just tapped "Ask to rejoin" and the /join-request POST is
+  // still in flight, so the button shows a "Sending…" label.
+  const [rejoinSubmitting, setRejoinSubmitting] = useState(false);
   // Suppresses the join-form flash while we check localStorage + finish a silent rejoin.
   // Only true when a room code was in the URL — fresh visitors go straight to the join form.
   const [booting, setBooting] = useState(!!prefilledCode);
@@ -140,9 +151,17 @@ export default function RoomClient() {
         config: { presence: { key: `player-${session.player_id}` } },
       })
       .on("broadcast", { event: "players" }, ({ payload }) => {
+        const p = payload as {
+          players: PlayerPublic[];
+          pending_rejoins?: import("@/lib/types").PendingRejoin[];
+        };
         setState((prev) =>
           prev
-            ? { ...prev, players: (payload as { players: PlayerPublic[] }).players }
+            ? {
+                ...prev,
+                players: p.players,
+                pending_rejoins: p.pending_rejoins ?? prev.pending_rejoins,
+              }
             : prev,
         );
       })
@@ -220,6 +239,93 @@ export default function RoomClient() {
       setBusy(false);
     }
   }, [code, nickname, role]);
+
+  const submitRejoinRequest = useCallback(async () => {
+    setError(null);
+    const cleanCode = normalizeCode(code);
+    const cleanNick = nickname.trim();
+    if (cleanCode.length !== 4 || !cleanNick) return;
+    const requestId =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setRejoinSubmitting(true);
+    try {
+      const res = await fetch(`/api/rooms/${cleanCode}/join-request`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ nickname: cleanNick, request_id: requestId }),
+      });
+      if (!res.ok) {
+        setError(
+          (await res.json().catch(() => ({}))).error ?? "Rejoin request failed",
+        );
+        return;
+      }
+      setRejoinRequest({ code: cleanCode, nickname: cleanNick, request_id: requestId });
+    } finally {
+      setRejoinSubmitting(false);
+    }
+  }, [code, nickname]);
+
+  const cancelRejoinRequest = useCallback(() => {
+    setRejoinRequest(null);
+  }, []);
+
+  // Waiting on host approval: subscribe to the room channel and listen for the
+  // matching rejoin_approved event. On match, claim the session token over HTTPS
+  // (private) and boot into the room.
+  useEffect(() => {
+    if (!rejoinRequest) return;
+    const supabase = getBrowserSupabase();
+    let cancelled = false;
+
+    const claim = async () => {
+      const res = await fetch(`/api/rooms/${rejoinRequest.code}/rejoin-claim`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ request_id: rejoinRequest.request_id }),
+      });
+      if (cancelled) return;
+      if (!res.ok) {
+        setError(
+          (await res.json().catch(() => ({}))).error ?? "Rejoin claim failed",
+        );
+        return;
+      }
+      const data = (await res.json()) as {
+        player_id: string;
+        session_token: string;
+        nickname: string;
+        role: PlayerRole;
+        state?: RoomStatePayload;
+      };
+      const next: PlayerSession = {
+        code: rejoinRequest.code,
+        player_id: data.player_id,
+        session_token: data.session_token,
+        nickname: data.nickname,
+        role: data.role,
+      };
+      saveSession(next);
+      setSession(next);
+      if (data.state) setState(data.state);
+      setRejoinRequest(null);
+    };
+
+    const channel = supabase
+      .channel(`room:${rejoinRequest.code}`)
+      .on("broadcast", { event: "rejoin_approved" }, ({ payload }) => {
+        const p = payload as { player_id: string; request_id: string };
+        if (p.request_id === rejoinRequest.request_id) void claim();
+      })
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      supabase.removeChannel(channel);
+    };
+  }, [rejoinRequest]);
 
   const setMyRole = useCallback(
     async (nextRole: PlayerRole) => {
@@ -314,6 +420,29 @@ export default function RoomClient() {
     );
   }
 
+  // Submitted a /join-request and waiting for the host to tap Approve. The channel
+  // subscription in the effect above will boot us into the room when approval fires.
+  if (rejoinRequest && !session) {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center gap-4 p-6 text-center">
+        <div className="text-5xl">🙋</div>
+        <h1 className="text-2xl font-black">Waiting for the host…</h1>
+        <p className="text-white/70">
+          Asked to rejoin as{" "}
+          <span className="font-bold text-white">{rejoinRequest.nickname}</span>.
+          Watch the TV — the host needs to approve.
+        </p>
+        <button
+          onClick={cancelRejoinRequest}
+          className="mt-4 rounded-xl border border-white/20 px-5 py-2 text-sm text-white/70 hover:bg-white/5"
+        >
+          Cancel
+        </button>
+        {error && <p className="text-sm text-red-400">{error}</p>}
+      </main>
+    );
+  }
+
   // Pre-join screen.
   if (!session) {
     return (
@@ -383,7 +512,27 @@ export default function RoomClient() {
           {busy ? "Joining…" : "Join"}
         </button>
 
-        {error && <p className="text-sm text-red-400">{error}</p>}
+        {error && (
+          <div className="flex flex-col gap-3">
+            <p className="text-sm text-red-400">{error}</p>
+            {/* Nickname-taken / game-already-started errors both point at the same
+                fix: ask the host to approve you back into an existing seat. */}
+            {(error.toLowerCase().includes("nickname") ||
+              error.toLowerCase().includes("already started")) && (
+              <button
+                type="button"
+                disabled={rejoinSubmitting}
+                onClick={submitRejoinRequest}
+                className="rounded-xl border-2 border-yellow-400/60 bg-yellow-400/10 px-4 py-3 text-left font-bold text-yellow-100 hover:bg-yellow-400/20 disabled:opacity-50"
+              >
+                {rejoinSubmitting ? "Sending request…" : `Ask host to let me back in as ${nickname.trim() || "…"}`}
+                <div className="text-xs font-normal text-yellow-100/70">
+                  Use this if you were already in the room and lost your phone or cleared your browser.
+                </div>
+              </button>
+            )}
+          </div>
+        )}
       </main>
     );
   }

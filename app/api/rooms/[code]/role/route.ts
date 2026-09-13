@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-server";
 import { broadcastPlayers } from "@/lib/broadcast";
-import { loadPlayers, loadRoomState } from "@/lib/room-state";
+import { loadPlayerRoster, loadRoomState } from "@/lib/room-state";
 import type { PlayerRole } from "@/lib/types";
 
 // POST /api/rooms/:code/role
@@ -61,10 +61,10 @@ export async function POST(
   // Load fresh state and broadcast in parallel — the acting client gets `state` in the
   // response (no need to wait for its own broadcast to loop back), and other clients get
   // the broadcast at roughly the same time.
-  const [state, players] = await Promise.all([
+  const [state, roster] = await Promise.all([
     loadRoomState(code),
-    loadPlayers(code),
+    loadPlayerRoster(code),
   ]);
-  void broadcastPlayers(code, players);
+  void broadcastPlayers(code, roster.players, roster.pending_rejoins);
   return NextResponse.json({ ok: true, role: body.role, state });
 }

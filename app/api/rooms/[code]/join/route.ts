@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-server";
 import { broadcastPlayers } from "@/lib/broadcast";
-import { loadPlayers, loadRoomState } from "@/lib/room-state";
+import { loadPlayerRoster, loadRoomState } from "@/lib/room-state";
 import type { PlayerRole } from "@/lib/types";
 
 // POST /api/rooms/:code/join
@@ -58,8 +58,8 @@ export async function POST(
         .from("players")
         .update({ connected: true, left: false })
         .eq("id", existing.id);
-      const players = await loadPlayers(code);
-      await broadcastPlayers(code, players);
+      const roster = await loadPlayerRoster(code);
+      await broadcastPlayers(code, roster.players, roster.pending_rejoins);
       const state = await loadRoomState(code);
       return NextResponse.json({
         player_id: existing.id,
@@ -92,8 +92,8 @@ export async function POST(
     return NextResponse.json({ error: insertErr.message }, { status: 500 });
   }
 
-  const players = await loadPlayers(code);
-  await broadcastPlayers(code, players);
+  const roster = await loadPlayerRoster(code);
+  await broadcastPlayers(code, roster.players, roster.pending_rejoins);
   const state = await loadRoomState(code);
 
   return NextResponse.json({

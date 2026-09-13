@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-server";
 import { broadcastPlayers, broadcastScene } from "@/lib/broadcast";
-import { loadPlayers, loadRoomState } from "@/lib/room-state";
+import { loadPlayerRoster, loadRoomState } from "@/lib/room-state";
 import { forfeitPlayerMatchups } from "@/lib/forfeit";
 
 type LeaveMode = "PERMANENT" | "SPECTATOR";
@@ -60,8 +60,8 @@ export async function POST(
         .eq("id", player.id);
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     }
-    const players = await loadPlayers(code);
-    void broadcastPlayers(code, players);
+    const roster = await loadPlayerRoster(code);
+    void broadcastPlayers(code, roster.players, roster.pending_rejoins);
     return NextResponse.json({ ok: true, mode });
   }
 
@@ -90,8 +90,8 @@ export async function POST(
 
   // Broadcast fresh players list AND fresh scene — forfeit may have advanced the
   // room to REVEAL, cascaded winners into later rounds, or stamped the champion.
-  const players = await loadPlayers(code);
-  void broadcastPlayers(code, players);
+  const roster = await loadPlayerRoster(code);
+  void broadcastPlayers(code, roster.players, roster.pending_rejoins);
   const state = await loadRoomState(code);
   if (state) void broadcastScene(code, state);
 

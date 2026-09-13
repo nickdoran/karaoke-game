@@ -26,6 +26,12 @@ export type DecidedBy = "VOTE" | "COIN_FLIP" | "FORFEIT" | "BYE";
 
 export type PlayerRef = { id: string; nickname: string };
 
+// A phone that submitted /join-request to reclaim a nickname whose token they lost.
+// Shown in the host TV rejoin panel until approved. Request_id is intentionally
+// omitted from the public payload — it's the phone-side secret used to claim the
+// approved seat over HTTPS.
+export type PendingRejoin = { player_id: string; nickname: string };
+
 export type BracketMatchup = {
   id: string;
   slot_index: number;
@@ -109,4 +115,7 @@ export type RoomStatePayload = {
   singing_active_side: "A" | "B" | null;
   // Only populated when scene = RECAP. Kept off other scenes to keep the payload lean.
   recap: RecapPayload | null;
+  // Phones that submitted /join-request and haven't yet been approved or denied.
+  // Host TV renders this as the rejoin panel. Empty array when no requests are pending.
+  pending_rejoins: PendingRejoin[];
 };
