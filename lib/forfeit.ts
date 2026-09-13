@@ -28,7 +28,7 @@ const MATCHUP_SCENES: readonly Scene[] = [
 // Closes a non-CLOSED matchup as FORFEIT with the given winner (may be null for a
 // double-forfeit) and propagates the winner into the next round. The `.neq('status',
 // 'CLOSED')` guard makes this idempotent when two callers race.
-async function closeAsForfeit(
+export async function closeAsForfeit(
   code: string,
   matchup: MatchupRow,
   winnerId: string | null,

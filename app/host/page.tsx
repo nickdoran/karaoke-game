@@ -578,6 +578,12 @@ function MatchupSceneView({
   return (
     <section className="flex flex-col gap-6">
       <MatchupHeader state={state} matchup={m} />
+      <GhostForfeitBanner
+        state={state}
+        matchup={m}
+        session={session}
+        onError={onError}
+      />
       {state.scene === "MATCHUP_INTRO" && (
         <MatchupIntroHost matchup={m} genre={state.selected_genre} onAction={post} />
       )}
@@ -612,6 +618,103 @@ function MatchupSceneView({
         <BracketProgress bracket={state.bracket} currentId={m.id} />
       )}
     </section>
+  );
+}
+
+// Renders during MATCHUP_INTRO / SONG_PICK / SINGING when one or both competitors are
+// disconnected (per presence-driven `connected` flag). Host can Forfeit (closes the
+// matchup with the other player as winner, jumps to REVEAL) or Wait (dismiss the
+// banner locally — resets when the matchup changes). Deliberately not shown during
+// VOTING/REVEAL: at that point singing is over and voting resolves whether or not
+// the singer is present.
+function GhostForfeitBanner({
+  state,
+  matchup,
+  session,
+  onError,
+}: {
+  state: RoomStatePayload;
+  matchup: CurrentMatchupDetail;
+  session: HostSession;
+  onError: (msg: string | null) => void;
+}) {
+  const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  // Reset dismissals when the current matchup changes so a "wait" on Alice in match 1
+  // doesn't suppress a legitimate offline prompt for Alice in match 3.
+  useEffect(() => setDismissed(new Set()), [matchup.id]);
+
+  const activeScene =
+    state.scene === "MATCHUP_INTRO" ||
+    state.scene === "SONG_PICK" ||
+    state.scene === "SINGING";
+  if (!activeScene) return null;
+
+  const competitorIds = new Set<string>();
+  if (matchup.player_a?.id) competitorIds.add(matchup.player_a.id);
+  if (matchup.player_b?.id) competitorIds.add(matchup.player_b.id);
+
+  const offline = state.players.filter(
+    (p) => competitorIds.has(p.id) && !p.connected && !dismissed.has(p.id) && !p.left,
+  );
+  if (offline.length === 0) return null;
+
+  const doForfeit = async (playerId: string) => {
+    onError(null);
+    const res = await fetch(`/api/rooms/${session.code}/forfeit`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-host-token": session.host_token,
+      },
+      body: JSON.stringify({
+        matchup_id: matchup.id,
+        forfeiting_player_id: playerId,
+      }),
+    });
+    if (!res.ok) {
+      onError((await res.json().catch(() => ({}))).error ?? "Forfeit failed");
+    }
+  };
+
+  return (
+    <div className="rounded-2xl border-2 border-yellow-400/60 bg-yellow-400/10 p-4">
+      <div className="mb-2 text-xs uppercase tracking-widest text-yellow-200/80">
+        Player offline
+      </div>
+      <div className="flex flex-col gap-3">
+        {offline.map((p) => (
+          <div
+            key={p.id}
+            className="flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="text-lg">
+              <span className="font-black text-yellow-100">{p.nickname}</span>
+              <span className="text-yellow-100/70"> isn&apos;t here right now.</span>
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={() =>
+                  setDismissed((prev) => {
+                    const next = new Set(prev);
+                    next.add(p.id);
+                    return next;
+                  })
+                }
+                className="rounded-lg border border-white/30 px-4 py-2 text-sm font-semibold text-white/80 hover:bg-white/5"
+              >
+                Wait
+              </button>
+              <button
+                onClick={() => doForfeit(p.id)}
+                className="rounded-lg bg-red-500 px-4 py-2 text-sm font-black text-white hover:bg-red-400"
+              >
+                Forfeit {p.nickname}
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
