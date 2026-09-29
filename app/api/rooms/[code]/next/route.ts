@@ -2,8 +2,11 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-server";
 import { broadcastScene } from "@/lib/broadcast";
 import { loadRoomState } from "@/lib/room-state";
+import { closeAsForfeit } from "@/lib/forfeit";
 
-// SONG_PICK gets a 2-minute timer. Server stamps the deadline; auto-forfeit on expiry ships in Slice 5.
+// SONG_PICK gets a 90-second timer. Server stamps the deadline; auto-forfeit on
+// expiry is applied in the SONG_PICK → next transition below (whether triggered by
+// the host tapping Next or the client timer firing /next on deadline).
 const SONG_PICK_MS = 1.5 * 60 * 1000;
 
 // POST /api/rooms/:code/next
@@ -91,17 +94,70 @@ export async function POST(
         if (rErr)
             return NextResponse.json({ error: rErr.message }, { status: 500 });
     } else if (room.scene === "SONG_PICK") {
-        // Host force-advance. Missing songs are left null; Slice 5 auto-forfeits on timer expiry.
-        const { error } = await supabaseAdmin
-            .from("rooms")
-            .update({
-                scene: "SINGING",
-                previous_scene: room.scene,
-                singing_active_side: "A",
-            })
-            .eq("code", code);
-        if (error)
-            return NextResponse.json({ error: error.message }, { status: 500 });
+        // Two callers can hit this branch: the host tapping Next, or the client-side
+        // countdown POSTing /next when the deadline expires. Behaviour depends on how
+        // many competitors submitted:
+        //   both submitted → SINGING (normal path)
+        //   one submitted  → close matchup as FORFEIT with the submitter as winner,
+        //                    jump to REVEAL so host advances to next matchup
+        //   neither        → double forfeit (winner null), jump to REVEAL. The
+        //                    downstream propagation is a no-op — the placeholder
+        //                    matchup ARCHITECTURE.md §5 acknowledges.
+        if (!room.current_matchup_id) {
+            return NextResponse.json(
+                { error: "No current matchup" },
+                { status: 409 },
+            );
+        }
+        const { data: matchup, error: mErr } = await supabaseAdmin
+            .from("matchups")
+            .select(
+                "id, round_index, slot_index, player_a_id, player_b_id, player_a_song, player_b_song, winner_id, status, decided_by",
+            )
+            .eq("id", room.current_matchup_id)
+            .maybeSingle();
+        if (mErr)
+            return NextResponse.json({ error: mErr.message }, { status: 500 });
+        if (!matchup)
+            return NextResponse.json(
+                { error: "Matchup not found" },
+                { status: 404 },
+            );
+
+        const aSubmitted = !!matchup.player_a_song;
+        const bSubmitted = !!matchup.player_b_song;
+
+        if (aSubmitted && bSubmitted) {
+            const { error } = await supabaseAdmin
+                .from("rooms")
+                .update({
+                    scene: "SINGING",
+                    previous_scene: room.scene,
+                    singing_active_side: "A",
+                })
+                .eq("code", code);
+            if (error)
+                return NextResponse.json({ error: error.message }, { status: 500 });
+        } else {
+            const winnerId = aSubmitted
+                ? matchup.player_a_id
+                : bSubmitted
+                    ? matchup.player_b_id
+                    : null;
+            try {
+                await closeAsForfeit(code, matchup, winnerId);
+            } catch (e) {
+                const message =
+                    e instanceof Error ? e.message : "Forfeit failed";
+                return NextResponse.json({ error: message }, { status: 500 });
+            }
+            const { error } = await supabaseAdmin
+                .from("rooms")
+                .update({ scene: "REVEAL", previous_scene: room.scene })
+                .eq("code", code);
+            if (error)
+                return NextResponse.json({ error: error.message }, { status: 500 });
+        }
     } else if (room.scene === "REVEAL") {
         // If /voting/close stamped a champion, this was the final — go to CHAMPION.
         // Otherwise pull the next PENDING matchup (byes are already CLOSED so they skip naturally).

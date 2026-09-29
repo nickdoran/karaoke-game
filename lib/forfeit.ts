@@ -40,7 +40,24 @@ export async function closeAsForfeit(
     .eq("id", matchup.id)
     .neq("status", "CLOSED");
   if (error) throw new Error(error.message);
-  if (winnerId) await propagateWinner(code, matchup, winnerId);
+  if (winnerId) {
+    await propagateWinner(code, matchup, winnerId);
+  } else {
+    // Double-forfeit: no winner to propagate, but the downstream matchup may still
+    // have a solo seeded competitor (e.g. Alice sitting on a bye in round 1 waiting
+    // on the Bob vs Charlie winner that will now never arrive). Poke it so cascade
+    // logic can walk Alice through as a walkover. Without this the bracket stalls.
+    const nextRound = matchup.round_index + 1;
+    const nextSlot = Math.floor(matchup.slot_index / 2);
+    const { data: next } = await supabaseAdmin
+      .from("matchups")
+      .select("id")
+      .eq("room_code", code)
+      .eq("round_index", nextRound)
+      .eq("slot_index", nextSlot)
+      .maybeSingle();
+    if (next) await cascadeIfResolved(code, next.id);
+  }
 }
 
 async function propagateWinner(

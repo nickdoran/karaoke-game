@@ -580,6 +580,37 @@ function MatchupSceneView({
   const m = state.current_matchup;
   if (!m) return <ScenePlaceholder scene={state.scene} note="Current matchup missing — reload." />;
 
+  // Auto-forfeit trigger: while on SONG_PICK the host client watches the deadline
+  // stamped by /next and fires /next itself when it expires. Server /next handler
+  // sees who's submitted and closes the matchup as FORFEIT for any missing side(s).
+  // Guarded with a ref so we don't fire twice for the same matchup, and the effect
+  // resets when the matchup id or deadline changes.
+  const timeoutFiredRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (state.scene !== "SONG_PICK") return;
+    const deadline = m.song_pick_deadline;
+    if (!deadline) return;
+    const key = `${m.id}:${deadline}`;
+    if (timeoutFiredRef.current === key) return;
+
+    const msLeft = new Date(deadline).getTime() - Date.now();
+    const fire = async () => {
+      if (timeoutFiredRef.current === key) return;
+      timeoutFiredRef.current = key;
+      await fetch(`/api/rooms/${session.code}/next`, {
+        method: "POST",
+        headers: { "x-host-token": session.host_token },
+      }).catch(() => {});
+    };
+
+    if (msLeft <= 0) {
+      void fire();
+      return;
+    }
+    const timer = setTimeout(() => void fire(), msLeft);
+    return () => clearTimeout(timer);
+  }, [state.scene, m.id, m.song_pick_deadline, session.code, session.host_token]);
+
   const post = useCallback(
     async (path: string) => {
       onError(null);
